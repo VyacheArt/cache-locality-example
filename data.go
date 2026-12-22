@@ -13,12 +13,13 @@ package locality
 // Mask is a set of IDs 0..255 stored as a bitmask.
 type Mask [4]uint64
 
+// Has reports whether id is in the set: word id/64, bit id%64.
 func (m *Mask) Has(id uint8) bool { return m[id>>6]&(1<<(id&63)) != 0 }
 
 // IDSet is a set header: the mask is a separate heap object.
 type IDSet struct {
 	bits *Mask
-	n    int
+	n    int // capacity in IDs (256); the hot loop never reads it
 }
 
 func (s *IDSet) Has(id uint8) bool { return s.bits.Has(id) }
@@ -34,7 +35,8 @@ type Campaign struct {
 
 // Targeting holds the campaign's targeting rules: who may see it.
 // 256 bytes = 4 cache lines of 64 bytes.
-// The fields the filters read sit in lines 0, 1 and 3.
+// The fields the filters read sit in lines 0, 1 and 3; the blank fields stand
+// in for everything the hot loop never touches.
 type Targeting struct {
 	// cache line 0
 	Enabled bool
@@ -45,7 +47,7 @@ type Targeting struct {
 	// cache line 1
 	Countries Mask
 	_         [32]byte
-	// cache line 2: cold fields
+	// cache line 2: nothing the filters read
 	_ [64]byte
 	// cache line 3
 	Allow *IDSet
@@ -62,45 +64,46 @@ type Request struct {
 
 // Match applies the filters in the original order: cheap field checks first
 // (each rejects 5-10%), the set check last (rejects 90%).
-func (r *Targeting) Match(q *Request) bool {
-	if !r.Enabled {
+func (t *Targeting) Match(req *Request) bool {
+	if !t.Enabled {
 		return false
 	}
-	if r.Formats&(1<<q.Format) == 0 {
+	if t.Formats&(1<<req.Format) == 0 {
 		return false
 	}
-	if q.Bid < r.MinBid || q.Bid > r.MaxBid {
+	if req.Bid < t.MinBid || req.Bid > t.MaxBid {
 		return false
 	}
-	if !r.Countries.Has(q.Country) {
+	if !t.Countries.Has(req.Country) {
 		return false
 	}
-	return r.Allow.Has(q.ID)
+	return t.Allow.Has(req.ID)
 }
 
 // MatchSetFirst applies the same filters with the most selective one first.
-// The result is the same; 90% of campaigns are rejected before other fields are read.
-func (r *Targeting) MatchSetFirst(q *Request) bool {
-	if !r.Allow.Has(q.ID) {
+// The result is the same, but 90% of campaigns are rejected before any other
+// field is read.
+func (t *Targeting) MatchSetFirst(req *Request) bool {
+	if !t.Allow.Has(req.ID) {
 		return false
 	}
-	if !r.Enabled {
+	if !t.Enabled {
 		return false
 	}
-	if r.Formats&(1<<q.Format) == 0 {
+	if t.Formats&(1<<req.Format) == 0 {
 		return false
 	}
-	if q.Bid < r.MinBid || q.Bid > r.MaxBid {
+	if req.Bid < t.MinBid || req.Bid > t.MaxBid {
 		return false
 	}
-	return r.Countries.Has(q.Country)
+	return t.Countries.Has(req.Country)
 }
 
 // Scan is the hot loop: walk all campaigns and count the matching ones.
-func Scan(campaigns []*Campaign, q *Request) int {
+func Scan(campaigns []*Campaign, req *Request) int {
 	n := 0
 	for _, c := range campaigns {
-		if c.Targeting.Match(q) {
+		if c.Targeting.Match(req) {
 			n++
 		}
 	}
@@ -108,10 +111,10 @@ func Scan(campaigns []*Campaign, q *Request) int {
 }
 
 // ScanSetFirst is the same loop with the selective filter first.
-func ScanSetFirst(campaigns []*Campaign, q *Request) int {
+func ScanSetFirst(campaigns []*Campaign, req *Request) int {
 	n := 0
 	for _, c := range campaigns {
-		if c.Targeting.MatchSetFirst(q) {
+		if c.Targeting.MatchSetFirst(req) {
 			n++
 		}
 	}
@@ -120,7 +123,8 @@ func ScanSetFirst(campaigns []*Campaign, q *Request) int {
 
 // --- Flat variant: no pointers at all ---
 
-// FlatTargeting has the same fields as Targeting, but the set is embedded by value.
+// FlatTargeting has the same fields as Targeting, but the Allow set is embedded
+// by value instead of sitting behind two pointers.
 type FlatTargeting struct {
 	Enabled   bool
 	Formats   uint32
@@ -143,26 +147,28 @@ type FlatCampaign struct {
 	Targeting FlatTargeting
 }
 
-func (r *FlatTargeting) Match(q *Request) bool {
-	if !r.Enabled {
+// Match applies the same filters in the same order as Targeting.Match.
+func (t *FlatTargeting) Match(req *Request) bool {
+	if !t.Enabled {
 		return false
 	}
-	if r.Formats&(1<<q.Format) == 0 {
+	if t.Formats&(1<<req.Format) == 0 {
 		return false
 	}
-	if q.Bid < r.MinBid || q.Bid > r.MaxBid {
+	if req.Bid < t.MinBid || req.Bid > t.MaxBid {
 		return false
 	}
-	if !r.Countries.Has(q.Country) {
+	if !t.Countries.Has(req.Country) {
 		return false
 	}
-	return r.Allow.Has(q.ID)
+	return t.Allow.Has(req.ID)
 }
 
-func ScanFlat(campaigns []FlatCampaign, q *Request) int {
+// ScanFlat is Scan for the flat layout.
+func ScanFlat(campaigns []FlatCampaign, req *Request) int {
 	n := 0
 	for i := range campaigns {
-		if campaigns[i].Targeting.Match(q) {
+		if campaigns[i].Targeting.Match(req) {
 			n++
 		}
 	}

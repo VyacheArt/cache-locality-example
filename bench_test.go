@@ -17,7 +17,8 @@ import (
 //	262,144 campaigns ~ 147 MB: fits in no cache
 var sizes = []int{64, 2048, 33856, 262144}
 
-type scanFunc func(q *Request) int
+// scanFunc runs one full scan over a prepared layout and returns the match count.
+type scanFunc func(req *Request) int
 
 // layouts are the layouts being compared. The data and the loop are the same;
 // the only difference is where the objects live in memory.
@@ -27,54 +28,56 @@ var layouts = []struct {
 }{
 	{"A_scattered", func(s []Spec) scanFunc {
 		campaigns := BuildScattered(s, 1)
-		return func(q *Request) int { return Scan(campaigns, q) }
+		return func(req *Request) int { return Scan(campaigns, req) }
 	}},
 	{"B_fresh", func(s []Spec) scanFunc {
 		campaigns := BuildFresh(s)
-		return func(q *Request) int { return Scan(campaigns, q) }
+		return func(req *Request) int { return Scan(campaigns, req) }
 	}},
 	{"C_compact", func(s []Spec) scanFunc {
 		campaigns := Compact(BuildScattered(s, 1))
-		return func(q *Request) int { return Scan(campaigns, q) }
+		return func(req *Request) int { return Scan(campaigns, req) }
 	}},
 	{"C2_compact_sets", func(s []Spec) scanFunc {
 		campaigns := CompactSets(BuildScattered(s, 1))
-		return func(q *Request) int { return Scan(campaigns, q) }
+		return func(req *Request) int { return Scan(campaigns, req) }
 	}},
 	{"C3_compact_all", func(s []Spec) scanFunc {
 		campaigns := CompactAll(BuildScattered(s, 1))
-		return func(q *Request) int { return Scan(campaigns, q) }
+		return func(req *Request) int { return Scan(campaigns, req) }
 	}},
 	{"D_flat", func(s []Spec) scanFunc {
 		campaigns := BuildFlat(s)
-		return func(q *Request) int { return ScanFlat(campaigns, q) }
+		return func(req *Request) int { return ScanFlat(campaigns, req) }
 	}},
 	{"E_compact_all_random_order", func(s []Spec) scanFunc {
 		campaigns := Shuffled(CompactAll(BuildScattered(s, 1)), 2)
-		return func(q *Request) int { return Scan(campaigns, q) }
+		return func(req *Request) int { return Scan(campaigns, req) }
 	}},
 }
 
+// sink keeps the scan result alive so the compiler cannot drop the loop.
 var sink int
 
 // run is the shared measurement: one b.N iteration is one full scan.
-// Besides the standard ns/op it reports time and cache misses per campaign.
+// Besides the standard ns/op it reports time and hardware events per element,
+// where an element is one campaign.
 func run(b *testing.B, n int, build func([]Spec) scanFunc) {
 	perfcnt.Pin()
 	defer runtime.UnlockOSThread()
 
 	scan := build(Generate(n, 1))
 	runtime.GC() // drop setup garbage before measuring
-	q := DefaultRequest()
-	scan(&q) // warm-up
+	req := DefaultRequest()
+	scan(&req) // warm-up
 
 	total := 0
 	pc := perfcnt.Start()
 	for b.Loop() {
-		q.ID++ // look up a different ID on every pass
-		total += scan(&q)
+		req.ID++ // look up a different ID on every pass
+		total += scan(&req)
 	}
-	c := pc.Stop()
+	counts := pc.Stop()
 	sink = total
 
 	elems := float64(b.N) * float64(n)
@@ -84,13 +87,13 @@ func run(b *testing.B, n int, build func([]Spec) scanFunc) {
 			b.ReportMetric(float64(v)/elems, unit)
 		}
 	}
-	report(c.L1Miss, "L1miss/elem")
-	report(c.LLCMiss, "LLCmiss/elem")
-	report(c.TLBMiss, "TLBmiss/elem")
-	report(c.BranchMiss, "BRmiss/elem")
-	if c.Cycles > 0 && c.Instructions > 0 {
-		b.ReportMetric(float64(c.Instructions)/elems, "instr/elem")
-		b.ReportMetric(float64(c.Instructions)/float64(c.Cycles), "instr/cycle")
+	report(counts.L1Miss, "L1miss/elem")
+	report(counts.LLCMiss, "LLCmiss/elem")
+	report(counts.TLBMiss, "TLBmiss/elem")
+	report(counts.BranchMiss, "BRmiss/elem")
+	if counts.Cycles > 0 && counts.Instructions > 0 {
+		b.ReportMetric(float64(counts.Instructions)/elems, "instr/elem")
+		b.ReportMetric(float64(counts.Instructions)/float64(counts.Cycles), "instr/cycle")
 	}
 }
 
@@ -115,19 +118,19 @@ func BenchmarkFilterOrder(b *testing.B) {
 	}{
 		{"A_scattered/set_last", func(s []Spec) scanFunc {
 			campaigns := BuildScattered(s, 1)
-			return func(q *Request) int { return Scan(campaigns, q) }
+			return func(req *Request) int { return Scan(campaigns, req) }
 		}},
 		{"A_scattered/set_first", func(s []Spec) scanFunc {
 			campaigns := BuildScattered(s, 1)
-			return func(q *Request) int { return ScanSetFirst(campaigns, q) }
+			return func(req *Request) int { return ScanSetFirst(campaigns, req) }
 		}},
 		{"C2_compact_sets/set_last", func(s []Spec) scanFunc {
 			campaigns := CompactSets(BuildScattered(s, 1))
-			return func(q *Request) int { return Scan(campaigns, q) }
+			return func(req *Request) int { return Scan(campaigns, req) }
 		}},
 		{"C2_compact_sets/set_first", func(s []Spec) scanFunc {
 			campaigns := CompactSets(BuildScattered(s, 1))
-			return func(q *Request) int { return ScanSetFirst(campaigns, q) }
+			return func(req *Request) int { return ScanSetFirst(campaigns, req) }
 		}},
 	}
 	for _, c := range cases {
@@ -141,27 +144,24 @@ func BenchmarkFilterOrder(b *testing.B) {
 // one thread spends per campaign.
 func BenchmarkParallel(b *testing.B) {
 	const n = 33856
-	for _, name := range []string{"A_scattered", "C3_compact_all", "D_flat"} {
-		for _, l := range layouts {
-			if l.name != name {
-				continue
-			}
-			b.Run(l.name, func(b *testing.B) {
-				scan := l.build(Generate(n, 1))
-				runtime.GC()
-				b.ResetTimer()
-				b.RunParallel(func(pb *testing.PB) {
-					q := DefaultRequest()
-					total := 0
-					for pb.Next() {
-						q.ID++
-						total += scan(&q)
-					}
-					_ = total
-				})
-				procs := float64(runtime.GOMAXPROCS(0))
-				b.ReportMetric(float64(b.Elapsed().Nanoseconds())*procs/(float64(b.N)*float64(n)), "ns/elem")
-			})
+	for _, l := range layouts {
+		if l.name != "A_scattered" && l.name != "C3_compact_all" && l.name != "D_flat" {
+			continue
 		}
+		b.Run(l.name, func(b *testing.B) {
+			scan := l.build(Generate(n, 1))
+			runtime.GC()
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				req := DefaultRequest()
+				for pb.Next() {
+					req.ID++
+					scan(&req)
+				}
+			})
+			threads := float64(runtime.GOMAXPROCS(0))
+			scanned := float64(b.N) * float64(n)
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())*threads/scanned, "ns/elem")
+		})
 	}
 }

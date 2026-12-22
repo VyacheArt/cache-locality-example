@@ -21,36 +21,42 @@ func TestSizes(t *testing.T) {
 	check("FlatCampaign", unsafe.Sizeof(FlatCampaign{}), 496)
 }
 
+// The generated data must match what the comments promise: the default
+// request passes all filters for roughly 7% of campaigns (70% x 10%).
+func TestSelectivity(t *testing.T) {
+	const n = 5000
+	req := DefaultRequest()
+	got := Scan(BuildFresh(Generate(n, 1)), &req)
+	if got < n/20 || got > n/8 {
+		t.Fatalf("%d of %d campaigns matched, want about 7%%", got, n)
+	}
+}
+
 // All layouts and both filter orders must return the same answer:
 // only the data placement changes, not the logic.
 func TestLayoutsAgree(t *testing.T) {
-	const n = 5000
-	specs := Generate(n, 1)
-	q := DefaultRequest()
+	specs := Generate(5000, 1)
+	fresh := BuildFresh(specs)
+	scattered := BuildScattered(specs, 1)
 
-	base := BuildFresh(specs)
-	for id := range 256 {
-		q.ID = uint8(id)
-		want := Scan(base, &q)
-		if id == 42 && (want < n/20 || want > n/8) {
-			t.Fatalf("%d of %d passed: expected about 7%%", want, n)
-		}
-		got := map[string]int{
-			"scattered":    Scan(BuildScattered(specs, 1), &q),
-			"compact":      Scan(Compact(BuildScattered(specs, 1)), &q),
-			"compact_sets": Scan(CompactSets(BuildScattered(specs, 1)), &q),
-			"compact_all":  Scan(CompactAll(BuildScattered(specs, 1)), &q),
-			"shuffled":     Scan(Shuffled(CompactAll(base), 2), &q),
-			"flat":         ScanFlat(BuildFlat(specs), &q),
-			"set_first":    ScanSetFirst(base, &q),
-		}
-		for name, g := range got {
-			if g != want {
-				t.Fatalf("id=%d: %s returned %d, want %d", id, name, g, want)
+	scans := map[string]func(req *Request) int{
+		"scattered":    func(req *Request) int { return Scan(scattered, req) },
+		"compact":      func(req *Request) int { return Scan(Compact(scattered), req) },
+		"compact_sets": func(req *Request) int { return Scan(CompactSets(scattered), req) },
+		"compact_all":  func(req *Request) int { return Scan(CompactAll(scattered), req) },
+		"random_order": func(req *Request) int { return Scan(Shuffled(CompactAll(scattered), 2), req) },
+		"flat":         func(req *Request) int { return ScanFlat(BuildFlat(specs), req) },
+		"set_first":    func(req *Request) int { return ScanSetFirst(fresh, req) },
+	}
+
+	req := DefaultRequest()
+	for id := range 10 { // a few IDs are enough
+		req.ID = uint8(id)
+		want := Scan(fresh, &req)
+		for name, scan := range scans {
+			if got := scan(&req); got != want {
+				t.Errorf("id=%d: %s matched %d campaigns, want %d", id, name, got, want)
 			}
-		}
-		if id > 8 {
-			break // a full sweep is not needed, a few IDs are enough
 		}
 	}
 }

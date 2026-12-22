@@ -12,55 +12,72 @@ import (
 	locality "cachelocality"
 )
 
-const n = 33856
+const (
+	total = 33856 // campaigns per layout
+	shown = 6     // rows printed per layout
+	page  = 4096  // "close" means within one 4 KB page
+)
 
 func main() {
-	fmt.Printf("sizeof: Campaign=%d  Targeting=%d  IDSet=16  Mask=%d  FlatCampaign=%d\n\n",
+	fmt.Printf("sizeof: Campaign=%d  Targeting=%d  IDSet=%d  Mask=%d\n\n",
 		unsafe.Sizeof(locality.Campaign{}), unsafe.Sizeof(locality.Targeting{}),
-		unsafe.Sizeof(locality.Mask{}), unsafe.Sizeof(locality.FlatCampaign{}))
+		unsafe.Sizeof(locality.IDSet{}), unsafe.Sizeof(locality.Mask{}))
 
-	specs := locality.Generate(n, 1)
+	specs := locality.Generate(total, 1)
+
+	// B goes first on purpose: it needs a heap nothing has been freed from yet.
 	show("B. fresh: separate new() calls in traversal order", locality.BuildFresh(specs))
+
 	scattered := locality.BuildScattered(specs, 1)
 	show("A. scattered: separate new() calls, traversal order != allocation order", scattered)
 	show("C. compact: Campaign and Targeting in contiguous arrays", locality.Compact(scattered))
 }
 
+// show prints the addresses of the first few campaigns and their targetings,
+// with the distance from the previous object, then a summary for the whole set.
 func show(title string, campaigns []*locality.Campaign) {
 	fmt.Println(title)
-	fmt.Println("    i   &Campaign     step        &Targeting    step")
-	var prevI, prevR uintptr
-	for i := range 6 {
-		ai := uintptr(unsafe.Pointer(campaigns[i]))
-		ar := uintptr(unsafe.Pointer(campaigns[i].Targeting))
-		fmt.Printf("  %3d   %#x  %9s   %#x  %9s\n", i, ai, step(i, ai, prevI), ar, step(i, ar, prevR))
-		prevI, prevR = ai, ar
+	fmt.Println("    i   &Campaign            step   &Targeting           step")
+	for i := range shown {
+		fmt.Printf("  %3d   %#-14x %10s   %#-14x %10s\n", i,
+			campaignAddr(campaigns, i), step(campaigns, i, campaignAddr),
+			targetingAddr(campaigns, i), step(campaigns, i, targetingAddr))
 	}
-
-	// Share of traversal neighbours that lie within one page (4 KB): the
-	// distance at which hardware prefetching works.
-	nearI, nearR := 0, 0
-	for i := 1; i < len(campaigns); i++ {
-		if near(unsafe.Pointer(campaigns[i]), unsafe.Pointer(campaigns[i-1])) {
-			nearI++
-		}
-		if near(unsafe.Pointer(campaigns[i].Targeting), unsafe.Pointer(campaigns[i-1].Targeting)) {
-			nearR++
-		}
-	}
-	total := float64(len(campaigns) - 1)
 	fmt.Printf("  next object within 4 KB:  Campaign %.1f%%   Targeting %.1f%%\n\n",
-		100*float64(nearI)/total, 100*float64(nearR)/total)
+		nearShare(campaigns, campaignAddr), nearShare(campaigns, targetingAddr))
 }
 
-func step(i int, cur, prev uintptr) string {
+// addrFunc returns the address of one object that belongs to campaign i.
+type addrFunc func(campaigns []*locality.Campaign, i int) uintptr
+
+func campaignAddr(campaigns []*locality.Campaign, i int) uintptr {
+	return uintptr(unsafe.Pointer(campaigns[i]))
+}
+
+func targetingAddr(campaigns []*locality.Campaign, i int) uintptr {
+	return uintptr(unsafe.Pointer(campaigns[i].Targeting))
+}
+
+// step formats the distance in bytes from object i-1 to object i.
+func step(campaigns []*locality.Campaign, i int, addr addrFunc) string {
 	if i == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%+d", int64(cur)-int64(prev))
+	return fmt.Sprintf("%+d", distance(campaigns, i, addr))
 }
 
-func near(a, b unsafe.Pointer) bool {
-	d := int64(uintptr(a)) - int64(uintptr(b))
-	return d > -4096 && d < 4096
+// nearShare is the percentage of objects that lie within one page of their
+// predecessor in traversal order: the range where hardware prefetching works.
+func nearShare(campaigns []*locality.Campaign, addr addrFunc) float64 {
+	near := 0
+	for i := 1; i < len(campaigns); i++ {
+		if d := distance(campaigns, i, addr); d > -page && d < page {
+			near++
+		}
+	}
+	return 100 * float64(near) / float64(len(campaigns)-1)
+}
+
+func distance(campaigns []*locality.Campaign, i int, addr addrFunc) int64 {
+	return int64(addr(campaigns, i)) - int64(addr(campaigns, i-1))
 }

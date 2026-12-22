@@ -11,6 +11,7 @@ type Counts struct {
 	Cycles, Instructions, L1Miss, LLCMiss, TLBMiss, BranchMiss int64
 }
 
+// Session is a no-op stand-in for the Linux implementation.
 type Session struct{}
 
 func Pin() int {

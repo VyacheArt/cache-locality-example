@@ -59,13 +59,13 @@ func randMask(rng *rand.Rand, percent int) Mask {
 	return m
 }
 
-func fillTargeting(r *Targeting, s *Spec, set *IDSet) {
-	r.Enabled = s.Enabled
-	r.Formats = s.Formats
-	r.MinBid = s.MinBid
-	r.MaxBid = s.MaxBid
-	r.Countries = s.Countries
-	r.Allow = set
+func fillTargeting(t *Targeting, s *Spec, set *IDSet) {
+	t.Enabled = s.Enabled
+	t.Formats = s.Formats
+	t.MinBid = s.MinBid
+	t.MaxBid = s.MaxBid
+	t.Countries = s.Countries
+	t.Allow = set
 }
 
 // BuildFresh is layout B: every object is a separate new(), but allocated
@@ -78,9 +78,9 @@ func BuildFresh(specs []Spec) []*Campaign {
 		mask := new(Mask)
 		*mask = s.Allow
 		set := &IDSet{bits: mask, n: 256}
-		targetings := new(Targeting)
-		fillTargeting(targetings, s, set)
-		res[i] = &Campaign{Targeting: targetings, ID: s.ID}
+		t := new(Targeting)
+		fillTargeting(t, s, set)
+		res[i] = &Campaign{Targeting: t, ID: s.ID}
 	}
 	return res
 }
@@ -134,9 +134,7 @@ func Compact(src []*Campaign) []*Campaign {
 
 	for i, c := range src {
 		campaigns[i] = *c
-		if c.Targeting != nil {
-			targetings[i] = *c.Targeting
-		}
+		targetings[i] = *c.Targeting
 		campaigns[i].Targeting = &targetings[i]
 		res[i] = &campaigns[i]
 	}
@@ -174,13 +172,13 @@ func BuildFlat(specs []Spec) []FlatCampaign {
 	for i := range specs {
 		s := &specs[i]
 		res[i].ID = s.ID
-		r := &res[i].Targeting
-		r.Enabled = s.Enabled
-		r.Formats = s.Formats
-		r.MinBid = s.MinBid
-		r.MaxBid = s.MaxBid
-		r.Countries = s.Countries
-		r.Allow = s.Allow
+		t := &res[i].Targeting
+		t.Enabled = s.Enabled
+		t.Formats = s.Formats
+		t.MinBid = s.MinBid
+		t.MaxBid = s.MaxBid
+		t.Countries = s.Countries
+		t.Allow = s.Allow
 	}
 	return res
 }

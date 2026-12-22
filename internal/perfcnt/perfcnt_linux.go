@@ -25,6 +25,7 @@ type Counts struct {
 	BranchMiss   int64 // mispredicted branches
 }
 
+// Session is a set of open counters; create it with Start, finish with Stop.
 type Session struct {
 	fds []int
 }
