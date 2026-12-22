@@ -224,3 +224,7 @@ taskset -c 0-5 go test -run '^$' -bench Parallel -cpu 1,2,4 | awk -f report.awk
 - `cmd/addrs` — печать адресов объектов.
 - `internal/perfcnt` — аппаратные счётчики.
 - `report.awk` — таблица из вывода `go test -bench`.
+
+## Лицензия
+
+[MIT](LICENSE)
